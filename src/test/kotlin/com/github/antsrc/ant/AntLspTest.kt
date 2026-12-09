@@ -230,21 +230,21 @@ class AntLspTest : BasePlatformTestCase() {
 
         // A name of a built-in package is declared in a document of its own, which the server
         // is asked for when a location first names it.
-        val pic = File(dir, "pic.ant").apply { writeText("import \"ant/image@0\" { Image }\n\nprintln(Image.new(1, 1).width)\n") }
+        val pic = File(dir, "pic.ant").apply { writeText("import \"ant/image@1\" { Image }\n\nprintln(Image.new(1, 1).width)\n") }
         val picFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(pic)!!
         myFixture.openFileInEditor(picFile)
         waitFor("the client to open pic.ant") { events.contains("opened pic.ant") }
         waitFor("diagnostics for pic.ant") { events.contains("diagnostics pic.ant") }
         PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
         val picErrors = myFixture.doHighlighting().filter { it.severity == HighlightSeverity.ERROR }.map { "${it.text}: ${it.description}" }
-        assertEquals("the ant under test has ant/image@0", emptyList<String>(), picErrors)
+        assertEquals("the ant under test has ant/image@1", emptyList<String>(), picErrors)
         val picDocument = myFixture.editor.document
         val call = picDocument.text.indexOf("new(") + 1
         val declared = inBackground { AntLspRequests.definitions(project, picFile, picDocument, call) }
         assertEquals("Image.new is declared in one place: ${declared.map { it.file.name }}", 1, declared.size)
         val image = declared[0].file.virtualFile
-        assertEquals("ant:/ant/image@0.d.ant", sources.uri(image))
-        assertEquals("image@0.d.ant", image.name)
+        assertEquals("ant:/ant/image@1.d.ant", sources.uri(image))
+        assertEquals("image@1.d.ant", image.name)
         assertFalse(image.isWritable)
         assertNotSame(prelude, image)
         val imageDocument = FileDocumentManager.getInstance().getDocument(image)!!

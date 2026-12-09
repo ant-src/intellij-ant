@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The documents the server has of its own, as read-only files: the prelude's source, and the
- * declaration file of a built-in package, such as `ant:/ant/image@0.d.ant`. Go to Declaration on
+ * declaration file of a built-in package, such as `ant:/ant/image@1.d.ant`. Go to Declaration on
  * a name of one opens it (lsp.md section 4, Definition). The server sends a document's text on
  * request: the prelude's is asked for when the server starts, and a package's when a location
  * first names it.
