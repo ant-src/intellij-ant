@@ -2,7 +2,8 @@ package com.github.antsrc.ant
 
 import com.github.antsrc.ant.lsp.AntLspServerDescriptor
 import com.github.antsrc.ant.lsp.AntLspServerSupportProvider
-import com.github.antsrc.ant.lsp.AntPrelude
+import com.github.antsrc.ant.lsp.AntLspRequests
+import com.github.antsrc.ant.lsp.AntSources
 import com.github.antsrc.ant.lsp.AntSymbol
 import com.github.antsrc.ant.lsp.AntUsageSearcher
 import com.intellij.codeInsight.navigation.actions.GotoDeclarationOrUsageHandler2
@@ -15,6 +16,7 @@ import com.intellij.openapi.ui.TestDialogManager
 import com.intellij.openapi.ui.TestInputDialog
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.editor.ex.util.EditorUtil
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.refactoring.rename.RenameHandlerRegistry
 import com.intellij.psi.search.GlobalSearchScope
 import com.github.antsrc.ant.settings.AntExecutable
@@ -35,7 +37,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Starts the real `ant lsp`, from ANT_PATH or wherever [AntExecutable] finds it, and checks that
- * diagnostics, completion, and the prelude document reach the editor. Without an executable the
+ * diagnostics, completion, and the server's own documents reach the editor. Without an executable the
  * test passes without checking anything, and says so. The document is a file on disk: the server
  * analyzes only `file:` documents (lsp.md section 2), and the light test fixture's own files are
  * in memory.
@@ -50,6 +52,9 @@ class AntLspTest : BasePlatformTestCase() {
         super.setUp()
         antPath = AntSettings.getInstance().antPath
         System.getenv("ANT_PATH")?.takeIf { it.isNotBlank() && File(it).isFile }?.let { AntSettings.getInstance().antPath = it }
+        // The light project is shared with the tests that ran before, and a server one of them
+        // left running may be another ant, the one on PATH.
+        LspServerManager.getInstance(project).stopServers(AntLspServerSupportProvider::class.java)
     }
 
     override fun tearDown() {
@@ -214,13 +219,38 @@ class AntLspTest : BasePlatformTestCase() {
         renameTo("thrice")
         assertEquals("func thrice(n: int): int { n * 2 }\nvar four = thrice(2)\n", myFixture.editor.document.text)
 
-        waitFor("the prelude source") { AntPrelude.getInstance(project).virtualFile != null }
-        val prelude = AntPrelude.getInstance(project).virtualFile!!
-        val uri = AntPrelude.getInstance(project).uri
-        assertTrue("the prelude's URI: $uri", uri in AntPrelude.URIS)
+        val sources = AntSources.getInstance(project)
+        waitFor("the prelude source") { sources.prelude != null }
+        val prelude = sources.prelude!!
+        val uri = sources.uri(prelude)
+        assertTrue("the prelude's URI: $uri", uri in AntSources.PRELUDE)
         assertEquals(uri!!.substringAfterLast('/'), prelude.name)
         assertFalse(prelude.isWritable)
         assertTrue(String(prelude.contentsToByteArray()).contains("func String."))
+
+        // A name of a built-in package is declared in a document of its own, which the server
+        // is asked for when a location first names it.
+        val pic = File(dir, "pic.ant").apply { writeText("import \"ant/image@0\" { Image }\n\nprintln(Image.new(1, 1).width)\n") }
+        val picFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(pic)!!
+        myFixture.openFileInEditor(picFile)
+        waitFor("the client to open pic.ant") { events.contains("opened pic.ant") }
+        waitFor("diagnostics for pic.ant") { events.contains("diagnostics pic.ant") }
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        val picErrors = myFixture.doHighlighting().filter { it.severity == HighlightSeverity.ERROR }.map { "${it.text}: ${it.description}" }
+        assertEquals("the ant under test has ant/image@0", emptyList<String>(), picErrors)
+        val picDocument = myFixture.editor.document
+        val call = picDocument.text.indexOf("new(") + 1
+        val declared = inBackground { AntLspRequests.definitions(project, picFile, picDocument, call) }
+        assertEquals("Image.new is declared in one place: ${declared.map { it.file.name }}", 1, declared.size)
+        val image = declared[0].file.virtualFile
+        assertEquals("ant:/ant/image@0.d.ant", sources.uri(image))
+        assertEquals("image@0.d.ant", image.name)
+        assertFalse(image.isWritable)
+        assertNotSame(prelude, image)
+        val imageDocument = FileDocumentManager.getInstance().getDocument(image)!!
+        val line = imageDocument.getLineNumber(declared[0].range.startOffset)
+        val declaration = imageDocument.text.substring(imageDocument.getLineStartOffset(line), imageDocument.getLineEndOffset(line))
+        assertTrue("the declaration: $declaration", declaration.startsWith("func Image.new(width: int"))
     }
 
     private fun waitFor(what: String, condition: () -> Boolean) {

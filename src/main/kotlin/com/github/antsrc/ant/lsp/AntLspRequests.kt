@@ -62,6 +62,9 @@ object AntLspRequests {
         return result.mapNotNull { target(project, server, it) }
     }
 
+    /** The text of a document the server has of its own, such as the prelude's (`ant/source`). */
+    fun source(server: LspServer, uri: String): String? = request(server) { (it as AntLanguageServer).source(SourceParams(uri)) }
+
     /**
      * Asks the server and waits, on a background thread only: the editor's thread never waits on
      * the server, so a caller there gets no answer. A cancellation passes through, so that the
@@ -81,7 +84,7 @@ object AntLspRequests {
         }
     }
 
-    /** A location in a file the IDE knows: the prelude's document counts too. */
+    /** A location in a file the IDE knows: a document of the server's own counts too. */
     class Target(val file: PsiFile, val range: TextRange) {
         val element get() = file.findElementAt(range.startOffset) ?: file
     }

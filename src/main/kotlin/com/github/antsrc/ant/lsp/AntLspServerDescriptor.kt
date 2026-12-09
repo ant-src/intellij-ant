@@ -8,10 +8,10 @@ import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.platform.lsp.api.LspServer
 import com.intellij.platform.lsp.api.LspServerListener
 import com.intellij.platform.lsp.api.LspServerManager
 import com.intellij.platform.lsp.api.ProjectWideLspServerDescriptor
@@ -27,8 +27,8 @@ import org.eclipse.lsp4j.InitializeResult
 import org.eclipse.lsp4j.services.LanguageServer
 
 /**
- * How the IDE runs and talks to `ant lsp`: the command line, which files it serves, the prelude
- * document `ant:/prelude.ant` (lsp.md section 4, Definition), and what the IDE lets the server
+ * How the IDE runs and talks to `ant lsp`: the command line, which files it serves, the server's
+ * own documents, such as `ant:/prelude.ant` (lsp.md section 4, Definition), and what the IDE lets the server
  * do on top of the defaults: format a file although the plugin has an indentation model of its
  * own, and color its semantic tokens.
  */
@@ -47,41 +47,42 @@ class AntLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor(
         return commandLine(ant.toString(), project)
     }
 
-    override fun getFileUri(file: VirtualFile): String {
-        val prelude = AntPrelude.getInstance(project)
-        return if (prelude.isPrelude(file)) prelude.uri ?: AntPrelude.URIS.first() else super.getFileUri(file)
+    override fun getFileUri(file: VirtualFile): String = AntSources.getInstance(project).uri(file) ?: super.getFileUri(file)
+
+    /**
+     * A document of the server's own is asked for the first time a location names it, as the
+     * declaration file of a built-in package is. The editor's thread never waits on the server,
+     * so a caller there finds only what was fetched before.
+     */
+    override fun findFileByUri(fileUri: String): VirtualFile? {
+        if (!fileUri.startsWith(AntSources.SCHEME)) return super.findFileByUri(fileUri)
+        val sources = AntSources.getInstance(project)
+        sources.file(fileUri)?.let { return it }
+        val text = server()?.let { AntLspRequests.source(it, fileUri) } ?: return null
+        return sources.update(fileUri, text)
     }
 
-    override fun findFileByUri(fileUri: String): VirtualFile? {
-        val prelude = AntPrelude.getInstance(project)
-        return if (prelude.isPreludeUri(fileUri)) prelude.virtualFile else super.findFileByUri(fileUri)
-    }
+    private fun server(): LspServer? =
+        LspServerManager.getInstance(project).getServersForProvider(AntLspServerSupportProvider::class.java)
+            .firstOrNull { it.descriptor === this }
 
     override val lsp4jServerClass: Class<out LanguageServer> get() = AntLanguageServer::class.java
 
     /**
      * Fetches the prelude's text once the server runs, so that Go to Declaration can open it: under
-     * each name the document has had, until the server answers.
+     * each name the document has had, until the server answers. The documents made for a server
+     * that ran before take the text this one has, which may be another version of ant.
      */
     override val lspServerListener: LspServerListener = object : LspServerListener {
         override fun serverInitialized(params: InitializeResult) {
             ApplicationManager.getApplication().executeOnPooledThread {
-                val server = LspServerManager.getInstance(project)
-                    .getServersForProvider(AntLspServerSupportProvider::class.java)
-                    .firstOrNull { it.descriptor === this@AntLspServerDescriptor } ?: return@executeOnPooledThread
-                for (uri in AntPrelude.URIS) {
-                    val text = try {
-                        // The timeout is given, since the call with the default one is bound to a
-                        // static helper that moved between IDE versions (2026.1.4 renamed the API).
-                        server.sendRequestSync(REQUEST_TIMEOUT_MS) { (it as AntLanguageServer).source(SourceParams(uri)) }
-                    } catch (e: Exception) {
-                        LOG.info("ant/source $uri failed: $e")
-                        null
-                    }
-                    if (text != null) {
-                        AntPrelude.getInstance(project).update(uri, text)
-                        break
-                    }
+                val server = server() ?: return@executeOnPooledThread
+                val sources = AntSources.getInstance(project)
+                val prelude = AntSources.PRELUDE.firstOrNull { uri ->
+                    AntLspRequests.source(server, uri)?.also { sources.update(uri, it) } != null
+                }
+                for (uri in sources.uris - setOfNotNull(prelude)) {
+                    AntLspRequests.source(server, uri)?.let { sources.update(uri, it) }
                 }
             }
         }
@@ -118,10 +119,8 @@ class AntLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor(
     }
 
     companion object {
-        private val LOG = logger<AntLspServerDescriptor>()
         /** Whether the project was told that ant is missing. */
         val NOTIFIED = com.intellij.openapi.util.Key.create<Boolean>("ant.executable.notified")
-        private const val REQUEST_TIMEOUT_MS = 10_000
 
         /** `ant lsp` in the project's directory, when there is one on disk (a test project may have none). */
         fun commandLine(ant: String, project: Project): GeneralCommandLine =

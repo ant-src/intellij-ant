@@ -6,7 +6,7 @@ import java.util.concurrent.CompletableFuture
 
 /** `ant lsp` with its one request beyond the protocol (lsp.md section 4, Definition). */
 interface AntLanguageServer : LanguageServer {
-    /** Returns the text of the document with the given URI, the prelude's ([AntPrelude.URIS]). */
+    /** Returns the text of a document of the server's own, by its URI ([AntSources]). */
     @JsonRequest("ant/source")
     fun source(params: SourceParams): CompletableFuture<String>
 }
