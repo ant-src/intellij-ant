@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "com.github.antsrc"
-version = "0.3.1"
+version = "0.3.2"
 
 // The oldest IDE the plugin supports, which it compiles against, and the newest the build checks it on.
 val oldestIde = "2025.3"
